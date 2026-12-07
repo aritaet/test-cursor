@@ -9,6 +9,7 @@ import {
   type FormEvent,
 } from "react"
 import { UserRoundIcon } from "lucide-react"
+import "react-easy-crop/react-easy-crop.css"
 
 import { TextInputField } from "@/components/molecules/form-field"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
@@ -20,9 +21,20 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
+import { AvatarCropDialog } from "@/features/account/components/avatar-crop-dialog"
 import {
-  saveProfileAvatar,
+  AVATAR_FILE_ACCEPT,
+  validateSelectedAvatarFile,
+} from "@/features/account/lib/avatar/accept-file"
+import { ensureDisplayableImage } from "@/features/account/lib/avatar/heic"
+import {
+  optimizeCroppedAvatar,
+  type CropAreaPixels,
+} from "@/features/account/lib/avatar/optimize"
+import {
+  removeProfileAvatar,
   saveProfileNames,
+  uploadProfileAvatar,
 } from "@/features/account/lib/account-api"
 import type { UserProfile } from "@/features/account/lib/types"
 import { formatIranMobileDisplay } from "@/lib/phone"
@@ -32,32 +44,47 @@ type ProfileSectionProps = {
   onProfileChange: (profile: UserProfile) => void
 }
 
-const MAX_AVATAR_BYTES = 800_000
-
-/** Edit first/last name and manage avatar. */
+/** Edit first/last name and manage avatar upload/crop. */
 export function ProfileSection({
   profile,
   onProfileChange,
 }: ProfileSectionProps) {
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const previewUrlRef = useRef<string | null>(null)
   const [firstName, setFirstName] = useState(profile.firstName)
   const [lastName, setLastName] = useState(profile.lastName)
   const [error, setError] = useState<string | undefined>()
   const [success, setSuccess] = useState<string | undefined>()
+  const [cropOpen, setCropOpen] = useState(false)
+  const [previewSrc, setPreviewSrc] = useState<string | null>(null)
   const [isPending, startTransition] = useTransition()
+  const [isPreparing, setIsPreparing] = useState(false)
 
   useEffect(() => {
-    setFirstName(profile.firstName)
-    setLastName(profile.lastName)
-  }, [profile.firstName, profile.lastName])
+    return () => {
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current)
+      }
+    }
+  }, [])
 
+  const busy = isPending || isPreparing
   const initials =
     `${firstName.trim().charAt(0)}${lastName.trim().charAt(0)}`.trim() ||
     "کاربر"
 
+  function clearPreview() {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current)
+      previewUrlRef.current = null
+    }
+    setPreviewSrc(null)
+    setCropOpen(false)
+  }
+
   function handleSaveNames(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (isPending) return
+    if (busy) return
 
     setError(undefined)
     setSuccess(undefined)
@@ -77,65 +104,83 @@ export function ProfileSection({
     })
   }
 
-  function handleAvatarPick(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0]
-    event.target.value = ""
-    if (!file || isPending) return
+  async function openCropForFile(file: File) {
+    const validationError = validateSelectedAvatarFile(file)
+    if (validationError) {
+      setError(validationError)
+      return
+    }
 
+    setIsPreparing(true)
     setError(undefined)
     setSuccess(undefined)
 
-    if (!file.type.startsWith("image/")) {
-      setError("فقط فایل تصویری مجاز است.")
-      return
-    }
-
-    if (file.size > MAX_AVATAR_BYTES) {
-      setError("حجم تصویر نباید بیشتر از حدود ۸۰۰ کیلوبایت باشد.")
-      return
-    }
-
-    const reader = new FileReader()
-    reader.onload = () => {
-      const result = typeof reader.result === "string" ? reader.result : null
-      if (!result) {
-        setError("خواندن تصویر ناموفق بود.")
-        return
+    try {
+      const displayable = await ensureDisplayableImage(file)
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current)
       }
-
-      startTransition(async () => {
-        try {
-          const next = await saveProfileAvatar({
-            mobile: profile.mobile,
-            avatarDataUrl: result,
-          })
-          onProfileChange(next)
-          setSuccess("آواتار به‌روزرسانی شد.")
-        } catch {
-          setError("ذخیره آواتار ناموفق بود.")
-        }
-      })
+      const objectUrl = URL.createObjectURL(displayable)
+      previewUrlRef.current = objectUrl
+      setPreviewSrc(objectUrl)
+      setCropOpen(true)
+    } catch {
+      setError("آماده‌سازی تصویر برای برش ناموفق بود.")
+      clearPreview()
+    } finally {
+      setIsPreparing(false)
     }
-    reader.onerror = () => setError("خواندن تصویر ناموفق بود.")
-    reader.readAsDataURL(file)
   }
 
-  function handleRemoveAvatar() {
-    if (isPending || !profile.avatarDataUrl) return
+  function handleAvatarPick(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    event.target.value = ""
+    if (!file || busy) return
+    void openCropForFile(file)
+  }
+
+  function handleCropConfirm(crop: CropAreaPixels) {
+    if (!previewSrc || busy) return
 
     setError(undefined)
     setSuccess(undefined)
 
     startTransition(async () => {
       try {
-        const next = await saveProfileAvatar({
+        const optimized = await optimizeCroppedAvatar({
+          imageSrc: previewSrc,
+          crop,
+        })
+        const next = await uploadProfileAvatar({
           mobile: profile.mobile,
-          avatarDataUrl: null,
+          file: optimized,
+        })
+        onProfileChange(next)
+        clearPreview()
+        setSuccess("آواتار به‌روزرسانی شد.")
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : "ذخیره آواتار ناموفق بود."
+        )
+      }
+    })
+  }
+
+  function handleRemoveAvatar() {
+    if (busy || !profile.avatarUrl) return
+
+    setError(undefined)
+    setSuccess(undefined)
+
+    startTransition(async () => {
+      try {
+        const next = await removeProfileAvatar({
+          mobile: profile.mobile,
         })
         onProfileChange(next)
         setSuccess("آواتار حذف شد.")
-      } catch {
-        setError("حذف آواتار ناموفق بود.")
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "حذف آواتار ناموفق بود.")
       }
     })
   }
@@ -151,8 +196,8 @@ export function ProfileSection({
       <CardContent className="flex flex-col gap-6">
         <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-start">
           <Avatar className="size-20 ring-1 ring-border sm:size-24">
-            {profile.avatarDataUrl ? (
-              <AvatarImage src={profile.avatarDataUrl} alt="آواتار کاربر" />
+            {profile.avatarUrl ? (
+              <AvatarImage src={profile.avatarUrl} alt="آواتار کاربر" />
             ) : null}
             <AvatarFallback className="text-base">
               {firstName || lastName ? (
@@ -173,24 +218,29 @@ export function ProfileSection({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*"
+              accept={AVATAR_FILE_ACCEPT}
               className="sr-only"
+              disabled={busy}
               onChange={handleAvatarPick}
             />
             <div className="flex flex-col gap-2 sm:flex-row">
               <Button
                 type="button"
                 className="h-11 w-full sm:w-auto"
-                disabled={isPending}
+                disabled={busy}
                 onClick={() => fileInputRef.current?.click()}
               >
-                {profile.avatarDataUrl ? "تغییر آواتار" : "افزودن آواتار"}
+                {isPreparing
+                  ? "در حال آماده‌سازی..."
+                  : profile.avatarUrl
+                    ? "تغییر آواتار"
+                    : "افزودن آواتار"}
               </Button>
               <Button
                 type="button"
                 variant="outline"
                 className="h-11 w-full sm:w-auto"
-                disabled={isPending || !profile.avatarDataUrl}
+                disabled={busy || !profile.avatarUrl}
                 onClick={handleRemoveAvatar}
               >
                 حذف آواتار
@@ -205,7 +255,7 @@ export function ProfileSection({
             label="نام"
             autoComplete="given-name"
             value={firstName}
-            disabled={isPending}
+            disabled={busy}
             onChange={(event) => setFirstName(event.target.value)}
           />
           <TextInputField
@@ -213,7 +263,7 @@ export function ProfileSection({
             label="نام خانوادگی"
             autoComplete="family-name"
             value={lastName}
-            disabled={isPending}
+            disabled={busy}
             onChange={(event) => setLastName(event.target.value)}
           />
           {error ? (
@@ -230,12 +280,25 @@ export function ProfileSection({
             type="submit"
             size="lg"
             className="h-11 w-full text-base sm:w-auto"
-            disabled={isPending}
+            disabled={busy}
           >
             {isPending ? "در حال ذخیره..." : "ذخیره اطلاعات"}
           </Button>
         </form>
       </CardContent>
+
+      <AvatarCropDialog
+        open={cropOpen}
+        imageSrc={previewSrc}
+        busy={isPending}
+        onOpenChange={setCropOpen}
+        onCancel={clearPreview}
+        onConfirm={handleCropConfirm}
+        onPickAnother={() => {
+          clearPreview()
+          fileInputRef.current?.click()
+        }}
+      />
     </Card>
   )
 }

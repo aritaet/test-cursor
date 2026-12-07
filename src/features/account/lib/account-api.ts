@@ -11,6 +11,16 @@ function delay(ms = 500) {
   })
 }
 
+async function readErrorMessage(response: Response) {
+  try {
+    const data = (await response.json()) as { error?: string }
+    if (data.error) return data.error
+  } catch {
+    // ignore JSON parse errors
+  }
+  return "عملیات آواتار ناموفق بود."
+}
+
 /** Fetch account profile + wallet. */
 export async function fetchAccount(mobile: string): Promise<AccountState> {
   await delay()
@@ -30,14 +40,47 @@ export async function saveProfileNames(options: {
   })
 }
 
-/** Save or clear avatar data URL. */
-export async function saveProfileAvatar(options: {
+/** Upload processed avatar file to the server and persist URL locally. */
+export async function uploadProfileAvatar(options: {
   mobile: string
-  avatarDataUrl: string | null
+  file: File
 }): Promise<UserProfile> {
-  await delay()
+  const body = new FormData()
+  body.append("file", options.file)
+
+  const response = await fetch("/api/account/avatar", {
+    method: "POST",
+    body,
+  })
+
+  if (!response.ok) {
+    throw new Error(await readErrorMessage(response))
+  }
+
+  const data = (await response.json()) as { avatarUrl?: string }
+  if (!data.avatarUrl) {
+    throw new Error("پاسخ سرور برای آواتار نامعتبر است.")
+  }
+
   return updateProfile(options.mobile, {
-    avatarDataUrl: options.avatarDataUrl,
+    avatarUrl: data.avatarUrl,
+  })
+}
+
+/** Remove avatar on the server and clear local profile URL. */
+export async function removeProfileAvatar(options: {
+  mobile: string
+}): Promise<UserProfile> {
+  const response = await fetch("/api/account/avatar", {
+    method: "DELETE",
+  })
+
+  if (!response.ok) {
+    throw new Error(await readErrorMessage(response))
+  }
+
+  return updateProfile(options.mobile, {
+    avatarUrl: null,
   })
 }
 

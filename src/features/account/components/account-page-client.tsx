@@ -10,6 +10,10 @@ import { WalletSection } from "@/features/account/components/wallet-section"
 import { fetchAccount } from "@/features/account/lib/account-api"
 import type { AccountState } from "@/features/account/lib/types"
 import {
+  clearServerAuthSession,
+  createServerAuthSession,
+} from "@/features/auth/lib/session-api"
+import {
   clearAuthSession,
   getAuthSession,
 } from "@/features/auth/lib/session"
@@ -31,6 +35,10 @@ export function AccountPageClient() {
     setMobile(session.mobile)
     let cancelled = false
 
+    void createServerAuthSession(session.mobile).catch(() => {
+      // Cookie sync is best-effort for already-logged-in clients.
+    })
+
     fetchAccount(session.mobile)
       .then((state) => {
         if (!cancelled) {
@@ -50,6 +58,7 @@ export function AccountPageClient() {
   }, [router])
 
   function handleLogout() {
+    void clearServerAuthSession()
     clearAuthSession()
     router.replace("/login")
   }
