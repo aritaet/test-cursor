@@ -2,7 +2,8 @@ export type UserProfile = {
   mobile: string
   firstName: string
   lastName: string
-  avatarDataUrl: string | null
+  /** Public avatar URL served from /api/avatars/[id]. */
+  avatarUrl: string | null
   updatedAt: string
 }
 

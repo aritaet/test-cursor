@@ -24,6 +24,7 @@ import {
   InputOTPSlot,
 } from "@/components/ui/input-otp"
 import { requestLoginOtp, verifyLoginOtp } from "@/features/auth/lib/auth-api"
+import { createServerAuthSession } from "@/features/auth/lib/session-api"
 import {
   getAuthSession,
   setAuthSession,
@@ -109,6 +110,7 @@ export function LoginForm() {
       try {
         await verifyLoginOtp({ mobile, code: otp })
         setAuthSession(mobile)
+        await createServerAuthSession(mobile)
         setSuccess("ورود موفق بود. در حال انتقال...")
         router.replace("/account")
       } catch (err) {

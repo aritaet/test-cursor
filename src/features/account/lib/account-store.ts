@@ -2,6 +2,10 @@ import type { AccountState, UserProfile, WalletTransaction } from "@/features/ac
 
 const ACCOUNT_KEY = "app.account.state"
 
+type LegacyProfile = Partial<UserProfile> & {
+  avatarDataUrl?: string | null
+}
+
 function createDefaultAccount(mobile: string): AccountState {
   const now = new Date().toISOString()
   return {
@@ -9,7 +13,7 @@ function createDefaultAccount(mobile: string): AccountState {
       mobile,
       firstName: "",
       lastName: "",
-      avatarDataUrl: null,
+      avatarUrl: null,
       updatedAt: now,
     },
     wallet: {
@@ -41,6 +45,22 @@ function createDefaultAccount(mobile: string): AccountState {
   }
 }
 
+/** Normalize legacy localStorage profile shape to avatarUrl. */
+function normalizeProfile(mobile: string, profile: LegacyProfile | undefined): UserProfile {
+  const avatarUrl =
+    typeof profile?.avatarUrl === "string" && profile.avatarUrl.startsWith("/api/avatars/")
+      ? profile.avatarUrl
+      : null
+
+  return {
+    mobile,
+    firstName: profile?.firstName ?? "",
+    lastName: profile?.lastName ?? "",
+    avatarUrl,
+    updatedAt: profile?.updatedAt ?? new Date().toISOString(),
+  }
+}
+
 /** Load account state for a mobile; create defaults if missing. */
 export function getAccountState(mobile: string): AccountState {
   if (typeof window === "undefined") return createDefaultAccount(mobile)
@@ -53,7 +73,9 @@ export function getAccountState(mobile: string): AccountState {
       return created
     }
 
-    const parsed = JSON.parse(raw) as AccountState
+    const parsed = JSON.parse(raw) as AccountState & {
+      profile?: LegacyProfile
+    }
     if (parsed.profile?.mobile !== mobile) {
       const created = createDefaultAccount(mobile)
       window.localStorage.setItem(ACCOUNT_KEY, JSON.stringify(created))
@@ -61,13 +83,7 @@ export function getAccountState(mobile: string): AccountState {
     }
 
     return {
-      profile: {
-        mobile: parsed.profile.mobile,
-        firstName: parsed.profile.firstName ?? "",
-        lastName: parsed.profile.lastName ?? "",
-        avatarDataUrl: parsed.profile.avatarDataUrl ?? null,
-        updatedAt: parsed.profile.updatedAt ?? new Date().toISOString(),
-      },
+      profile: normalizeProfile(mobile, parsed.profile),
       wallet: {
         balanceRial: Number(parsed.wallet?.balanceRial) || 0,
         transactions: Array.isArray(parsed.wallet?.transactions)
@@ -87,7 +103,7 @@ function saveAccountState(state: AccountState) {
 /** Update profile fields and persist. */
 export function updateProfile(
   mobile: string,
-  patch: Partial<Pick<UserProfile, "firstName" | "lastName" | "avatarDataUrl">>
+  patch: Partial<Pick<UserProfile, "firstName" | "lastName" | "avatarUrl">>
 ): UserProfile {
   const state = getAccountState(mobile)
   state.profile = {
